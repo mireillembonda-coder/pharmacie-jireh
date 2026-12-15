@@ -696,6 +696,10 @@ function creerPharmacie(store, outils) {
       ajouter(t.de, t.date, -(Number(t.montant || 0) + Number(t.frais || 0)));
       ajouter(t.vers, t.date, Number(t.montantRecu === '' ? t.montant : t.montantRecu));
     });
+    // Corrections de solde (gérante) : l'écart constaté est ajouté au compte.
+    store.lire('Soldes').forEach(function (x) {
+      if (x.type === 'Correction') ajouter(x.compte, x.date, Number(x.ecart || 0));
+    });
     return { soldes: s, departs: departs };
   }
 
@@ -800,17 +804,21 @@ function creerPharmacie(store, outils) {
   };
 
   /** Recoupage : on compte l'argent réel (ou on lit le solde Orange Money / le relevé) et on compare. */
-  api.controlerSolde = function (jeton, cle, reel, note) {
+  /** corriger = true (gérante seulement) : le solde du compte devient le montant constaté. */
+  api.controlerSolde = function (jeton, cle, reel, note, corriger) {
     var u = session(jeton);
     exiger(u, 'verser');
     if (role(u).comptesVus.indexOf(cle) === -1) erreur("Vous n'avez pas accès à ce compte.");
     if (reel === '' || reel == null) erreur('Saisissez le montant constaté.');
+    var correction = !!corriger;
+    if (correction && !peut(u, 'banque')) erreur('Seule la gérante peut corriger un solde.');
     var r = montant(reel, 'montant constaté');
     var calc = calculerSoldes(outils.aujourdhui()).soldes[cle];
-    var ligne = { id: id('S'), date: outils.aujourdhui(), compte: cle, type: 'Contrôle', montant: r, calcule: calc, ecart: r - calc,
+    var ligne = { id: id('S'), date: outils.aujourdhui(), compte: cle, type: correction ? 'Correction' : 'Contrôle', montant: r, calcule: calc, ecart: r - calc,
       note: txt(note, 300), saisiPar: u.nom, saisiLe: outils.maintenant() };
     store.ajouter('Soldes', ligne);
-    journaliser(u, 'Contrôle ' + nomCompte(cle), 'constaté ' + r + ', calculé ' + calc + ', écart ' + (r - calc));
+    journaliser(u, (correction ? 'Correction ' : 'Contrôle ') + nomCompte(cle), 'constaté ' + r + ', calculé ' + calc + ', écart ' + (r - calc) +
+      (correction ? ' — solde corrigé' : ''));
     return ligne;
   };
 

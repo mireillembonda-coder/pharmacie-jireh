@@ -764,9 +764,11 @@
         var ctrl = c.dernierControle;
         return '<div class="chiffre' + (c.solde < 0 ? ' rouge' : '') + '"><div class="l">' + esc(c.nom) + '</div><div class="v num">' + F(c.solde) + '</div>' +
           (c.sortant ? '<div class="petit doux">dont ' + F(c.sortant) + ' en cours de versement</div>' : '') +
-          (ctrl ? '<div class="petit ' + (Number(ctrl.ecart) ? '' : 'doux') + '" style="' + (Number(ctrl.ecart) ? 'color:var(--rouge)' : '') + '">Contrôlé le ' + esc(dateCourte(ctrl.date)) +
-            (Number(ctrl.ecart) ? ' : écart ' + Fsigne(ctrl.ecart) : ' ✓') + '</div>' : '') +
-          '<button class="lien" style="padding:6px 0 0" data-act="controler" data-cle="' + c.cle + '">Contrôler</button></div>';
+          (ctrl ? (ctrl.type === 'Correction'
+            ? '<div class="petit doux">Corrigé le ' + esc(dateCourte(ctrl.date)) + (Number(ctrl.ecart) ? ' (' + Fsigne(ctrl.ecart) + ')' : '') + '</div>'
+            : '<div class="petit ' + (Number(ctrl.ecart) ? '' : 'doux') + '" style="' + (Number(ctrl.ecart) ? 'color:var(--rouge)' : '') + '">Contrôlé le ' + esc(dateCourte(ctrl.date)) +
+              (Number(ctrl.ecart) ? ' : écart ' + Fsigne(ctrl.ecart) : ' ✓') + '</div>') : '') +
+          '<button class="lien" style="padding:6px 0 0" data-act="controler" data-cle="' + c.cle + '">' + (t.possibles.banque ? 'Contrôler / corriger' : 'Contrôler') + '</button></div>';
       }).join('') + '</div>' +
         (t.comptes.length > 1 ? '<p class="petit doux" style="margin:10px 0 0">Total : <b class="num">' + F(t.comptes.reduce(function (a, c) { return a + c.solde; }, 0)) + '</b>' +
           (t.possibles.banque ? '' : ' (sur les comptes que vous gérez)') + '</p>' : '') + '</div>';
@@ -868,7 +870,9 @@
       '<div class="chiffre" id="ctlEcart"><div class="l">Écart</div><div class="v num">—</div></div></div>' +
       '<div class="champ"><label for="ctlReel">Montant constaté</label><input id="ctlReel" inputmode="numeric" required style="font-size:1.2rem;font-weight:700"></div>' +
       '<div class="champ"><label for="ctlNote">Explication (si écart)</label><input id="ctlNote" placeholder="Facultatif"></div>' +
-      '<button class="btn bloc" type="submit">Enregistrer le contrôle</button></form>';
+      (T.possibles.banque ? '<label class="case" style="margin:4px 0 14px"><input type="checkbox" id="ctlCorriger" checked><span><b>Corriger le solde</b><br>' +
+        '<span class="petit doux">Le solde du compte devient le montant constaté. L\'écart reste noté dans l\'historique.</span></span></label>' : '') +
+      '<button class="btn bloc" type="submit" id="ctlBtn">' + (T.possibles.banque ? 'Corriger le solde' : 'Enregistrer le contrôle') + '</button></form>';
     ouvrirFeuille('Contrôler : ' + c.nom, html, function (v) {
       var i = v.querySelector('#ctlReel');
       i.addEventListener('input', function () {
@@ -879,10 +883,16 @@
         box.querySelector('.v').textContent = e === 0 ? 'Juste ✓' : Fsigne(e);
         box.className = 'chiffre' + (e < 0 ? ' rouge' : '');
       });
+      var cor = v.querySelector('#ctlCorriger');
+      if (cor) cor.onchange = function () { v.querySelector('#ctlBtn').textContent = cor.checked ? 'Corriger le solde' : 'Enregistrer le contrôle'; };
       v.querySelector('#fCtl').onsubmit = function (ev) {
         ev.preventDefault();
-        appel('controlerSolde', jeton(), cle, lireMontant(i.value), v.querySelector('#ctlNote').value).then(function (r) {
-          fermerFeuille(); toast(Number(r.ecart) ? 'Contrôle enregistré — écart ' + Fsigne(r.ecart) : 'Contrôle enregistré — c\'est juste ✓', !!Number(r.ecart)); afficher('comptes');
+        var corriger = !!(cor && cor.checked);
+        appel('controlerSolde', jeton(), cle, lireMontant(i.value), v.querySelector('#ctlNote').value, corriger).then(function (r) {
+          fermerFeuille();
+          if (corriger && r.type === 'Correction') toast('Solde corrigé ✓' + (Number(r.ecart) ? ' (' + Fsigne(r.ecart) + ')' : ''));
+          else toast(Number(r.ecart) ? 'Contrôle enregistré — écart ' + Fsigne(r.ecart) : 'Contrôle enregistré — c\'est juste ✓', !!Number(r.ecart));
+          afficher('comptes');
         }, erreur);
       };
     });
