@@ -784,7 +784,7 @@
       }
       // actions
       var act = [];
-      if (t.possibles.versement) act.push('<button class="btn" data-act="transfert" data-de="caisse" data-vers="principale">Verser à la caissière principale</button>');
+      if (t.possibles.versement) act.push('<button class="btn" data-act="transfert" data-de="' + esc(t.maCaisse || 'caisse') + '" data-vers="principale">Verser à la caissière principale</button>');
       if (t.possibles.retraitMobile) act.push('<button class="btn secondaire" data-act="transfert" data-de="om" data-vers="principale">Retrait Orange Money / MTN</button>');
       if (t.possibles.versementGerante) act.push('<button class="btn secondaire" data-act="transfert" data-de="principale" data-vers="gerante">Verser à la gérante</button>');
       if (t.possibles.banque) {
@@ -839,7 +839,7 @@
       function courant() { return { de: libre ? v.querySelector('#tDe').value : src, vers: libre ? v.querySelector('#tVers').value : vers }; }
       function info() {
         var c = courant(), sd = solde(c.de);
-        var attente = (c.de === 'caisse' && c.vers === 'principale') ? 'La caissière principale devra confirmer qu\'elle a bien reçu l\'argent.' :
+        var attente = (/^caisse/.test(c.de) && c.vers === 'principale') ? 'La caissière principale devra confirmer qu\'elle a bien reçu l\'argent.' :
           (c.de === 'principale' && c.vers === 'gerante') ? 'La gérante devra confirmer qu\'elle a bien reçu l\'argent.' : '';
         v.querySelector('#tInfo').innerHTML = '<div class="petit"><b>' + esc(nomCompte(c.de)) + '</b> → <b>' + esc(nomCompte(c.vers)) + '</b>' +
           (sd != null ? '<br>Solde actuel de « ' + esc(nomCompte(c.de)) + ' » : <b class="num">' + F(sd) + '</b>' : '') + (attente ? '<br>' + attente : '') + '</div>';
@@ -864,7 +864,8 @@
     var c = T.comptes.filter(function (x) { return x.cle === cle; })[0];
     var aide = { caisse: 'Comptez les espèces présentes dans le tiroir.', principale: 'Comptez les espèces que détient la caissière principale.',
       om: 'Regardez le solde du compte Orange Money sur le téléphone.', momo: 'Regardez le solde du compte MTN MoMo sur le téléphone.',
-      gerante: 'Comptez les espèces que vous détenez pour la pharmacie.', banque: 'Pour la banque, utilisez plutôt le rapprochement bancaire.' }[cle];
+      gerante: 'Comptez les espèces que vous détenez pour la pharmacie.', banque: 'Pour la banque, utilisez plutôt le rapprochement bancaire.' }[cle] ||
+      (/^caisse_/.test(cle) ? 'Comptez les espèces présentes dans la caisse de ' + c.nom.replace(/^Caisse de /, '') + '.' : '');
     var html = '<form id="fCtl"><p class="doux" style="margin-top:0">' + esc(aide) + '</p>' +
       '<div class="chiffres" style="margin-bottom:12px"><div class="chiffre"><div class="l">Selon l\'application</div><div class="v num">' + F(c.solde) + '</div></div>' +
       '<div class="chiffre" id="ctlEcart"><div class="l">Écart</div><div class="v num">—</div></div></div>' +

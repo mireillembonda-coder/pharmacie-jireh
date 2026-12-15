@@ -9,7 +9,7 @@
  * Pour changer une liste (catégories de sorties, modes de paiement…), c'est ici.
  */
 
-var PH_VERSION = '1.2';
+var PH_VERSION = '1.3';
 
 /* ------------------------------------------------------------------ */
 /* Rôles et droits                                                     */
@@ -18,27 +18,19 @@ var PH_ROLES = {
   admin: {
     nom: 'Gérant(e)',
     droits: ['recettes', 'mouvements', 'fournisseurs', 'journee', 'bilan', 'valider', 'equipe', 'journal', 'demandes',
-      'verser', 'tresorerie', 'banque'],
-    comptesVus: ['caisse', 'principale', 'om', 'momo', 'gerante', 'banque'],
-    comptesSortie: ['caisse', 'principale', 'om', 'momo', 'gerante', 'banque']
+      'verser', 'tresorerie', 'banque']
   },
   principale: {
     nom: 'Caissière principale',
-    droits: ['recettes', 'mouvements', 'fournisseurs', 'journee', 'demandes', 'verser', 'tresorerie'],
-    comptesVus: ['caisse', 'principale', 'om', 'momo'],
-    comptesSortie: ['caisse', 'principale', 'om', 'momo', 'banque']
+    droits: ['recettes', 'mouvements', 'fournisseurs', 'journee', 'demandes', 'verser', 'tresorerie']
   },
   caissiere: {
     nom: 'Caissière',
-    droits: ['recettes', 'mouvements', 'journee', 'demandes', 'verser'],
-    comptesVus: ['caisse'],
-    comptesSortie: ['caisse']
+    droits: ['recettes', 'mouvements', 'journee', 'demandes', 'verser']
   },
   employe: {
     nom: 'Employé(e)',
-    droits: ['demandes'],
-    comptesVus: [],
-    comptesSortie: []
+    droits: ['demandes']
   }
 };
 
@@ -47,7 +39,9 @@ var PH_ROLES = {
  * mode = comment on paie quand une sortie part de ce compte.
  */
 var PH_COMPTES = [
-  { cle: 'caisse',     nom: 'Caisse (tiroir)',          court: 'Caisse',            mode: 'Espèces' },
+  // Chaque caissière a sa propre caisse (clé « caisse_<id> », créée automatiquement).
+  // « caisse » = l'ancienne caisse commune (opérations d'avant, ou saisies par la gérante).
+  { cle: 'caisse',     nom: 'Caisse commune (ancienne)', court: 'Caisse commune',   mode: 'Espèces' },
   { cle: 'principale', nom: 'Caissière principale',     court: 'Caisse principale', mode: 'Espèces' },
   { cle: 'om',         nom: 'Orange Money',             court: 'Orange Money',      mode: 'Mobile Money' },
   { cle: 'momo',       nom: 'MTN MoMo',                 court: 'MTN MoMo',          mode: 'Mobile Money' },
@@ -323,7 +317,7 @@ function creerPharmacie(store, outils) {
       listes: {
         sessions: PH_SESSIONS_CAISSE, encaissements: PH_ENCAISSEMENTS, sorties: PH_CATEGORIES_SORTIE,
         entrees: PH_CATEGORIES_ENTREE, modes: PH_MODES, typesDemande: PH_TYPES_DEMANDE, creneaux: PH_CRENEAUX,
-        comptes: PH_COMPTES, comptesVus: role(u).comptesVus, comptesSortie: role(u).comptesSortie,
+        comptes: listeComptes(), comptesVus: comptesVus(u), comptesSortie: comptesSortie(u),
         roles: Object.keys(PH_ROLES).map(function (k) { return { cle: k, nom: PH_ROLES[k].nom }; })
       },
       equipe: equipe,
@@ -465,7 +459,8 @@ function creerPharmacie(store, outils) {
     var ligne = { date: d, sens: sens, categorie: cat.nom, fournisseurId: '', fournisseur: '',
       reference: txt(m.reference, 80), libelle: txt(m.libelle, 300), montant: montant(m.montant), mode: '', compte: '' };
     if (ligne.montant <= 0) erreur('Saisissez le montant.');
-    var comptesPermis = (PH_ROLES[u.role] || PH_ROLES.employe).comptesSortie;
+    var comptesPermis = comptesSortie(u);
+    m.compte = resoudre(m.compte, u.id);
     if (comptesPermis.indexOf(m.compte) === -1) erreur(sens === 'Sortie' ? 'Choisissez d\'où part l\'argent.' : 'Choisissez où arrive l\'argent.');
     ligne.compte = m.compte;
     ligne.mode = compteDef(m.compte).mode;
@@ -636,7 +631,50 @@ function creerPharmacie(store, outils) {
   /* Trésorerie : où est l'argent de la pharmacie                         */
   /* ================================================================== */
   function role(u) { return PH_ROLES[u.role] || PH_ROLES.employe; }
-  function compteDef(cle) { return PH_COMPTES.filter(function (c) { return c.cle === cle; })[0] || { cle: cle, nom: cle, court: cle, mode: 'Autre' }; }
+  /* ----- Une caisse par caissière ----- */
+  function estCaisseIndiv(cle) { return String(cle || '').indexOf('caisse_') === 0; }
+  function caissieres() { return utilisateurs().filter(function (x) { return oui(x.actif) && x.role === 'caissiere'; }); }
+  /** La caisse d'une personne : sa caisse si caissière, la caisse principale si caissière principale. */
+  function cleCaisseDe(userId) {
+    var x = userId && trouverUser(userId);
+    if (x && x.role === 'caissiere') return 'caisse_' + x.id;
+    if (x && x.role === 'principale') return 'principale';
+    return 'caisse';
+  }
+  /** « caisse » saisi par quelqu'un = sa propre caisse. */
+  function resoudre(cle, userId) { return cle === 'caisse' ? cleCaisseDe(userId) : cle; }
+  function compteDef(cle) {
+    if (estCaisseIndiv(cle)) {
+      var x = trouverUser(cle.slice(7));
+      var n = x ? x.nom : 'caissière';
+      return { cle: cle, nom: 'Caisse de ' + n, court: 'Caisse ' + n, mode: 'Espèces' };
+    }
+    return PH_COMPTES.filter(function (c) { return c.cle === cle; })[0] || { cle: cle, nom: cle, court: cle, mode: 'Autre' };
+  }
+  function compteExiste(cle) { return estCaisseIndiv(cle) ? !!trouverUser(cle.slice(7)) : PH_COMPTES.some(function (c) { return c.cle === cle; }); }
+  function clesCaisses() { return caissieres().map(function (x) { return 'caisse_' + x.id; }); }
+  /** L'ancienne caisse commune n'apparaît que s'il reste quelque chose dedans. */
+  function communeActive() {
+    var c = calculerSoldes(outils.aujourdhui());
+    return !!c.departs.caisse || !!c.soldes.caisse;
+  }
+  function listeComptes() {
+    var commune = communeActive();
+    return clesCaisses().map(compteDef).concat(PH_COMPTES.filter(function (c) { return c.cle !== 'caisse' || commune; }));
+  }
+  function comptesVus(u) {
+    var commune = communeActive() ? ['caisse'] : [];
+    if (u.role === 'admin') return clesCaisses().concat(commune, ['principale', 'om', 'momo', 'gerante', 'banque']);
+    if (u.role === 'principale') return clesCaisses().concat(commune, ['principale', 'om', 'momo']);
+    if (u.role === 'caissiere') return ['caisse_' + u.id];
+    return [];
+  }
+  function comptesSortie(u) {
+    if (u.role === 'admin') return comptesVus(u);
+    if (u.role === 'principale') return ['principale', 'om', 'momo', 'banque'];
+    if (u.role === 'caissiere') return ['caisse_' + u.id];
+    return [];
+  }
   function nomCompte(cle) { return compteDef(cle).nom; }
   function transfertsValides() { return store.lire('Transferts').filter(function (t) { return t.statut === PH_T.CONFIRME; }); }
   /** Ancien enregistrement sans compte : on le devine d'après le mode de paiement. */
@@ -648,7 +686,8 @@ function creerPharmacie(store, outils) {
     return '';
   }
   function libelleTransfert(t) {
-    var k = t.de + '>' + t.vers;
+    var de = resoudre(t.de, t.saisiParId), vers = resoudre(t.vers, t.saisiParId);
+    var k = (estCaisseIndiv(de) ? 'caisse' : de) + '>' + (estCaisseIndiv(vers) ? 'caisse' : vers);
     var noms = {
       'caisse>principale': 'Versement à la caissière principale',
       'om>principale': 'Retrait Orange Money', 'momo>principale': 'Retrait MTN MoMo',
@@ -656,18 +695,20 @@ function creerPharmacie(store, outils) {
       'gerante>banque': 'Dépôt en banque', 'principale>banque': 'Dépôt en banque', 'caisse>banque': 'Dépôt en banque',
       'banque>gerante': 'Retrait à la banque', 'om>banque': 'Orange Money vers la banque', 'momo>banque': 'MTN MoMo vers la banque'
     };
-    return noms[k] || (compteDef(t.de).court + ' → ' + compteDef(t.vers).court);
+    return noms[k] || (compteDef(de).court + ' → ' + compteDef(vers).court);
   }
   /** Qui doit confirmer qu'il a bien reçu l'argent (sinon : confirmé tout de suite). */
   function confirmationPar(t) {
-    if (t.vers === 'principale' && t.de === 'caisse') return 'tresorerie';
+    var de = resoudre(t.de, t.saisiParId);
+    if (t.vers === 'principale' && (de === 'caisse' || estCaisseIndiv(de))) return 'tresorerie';
     if (t.vers === 'gerante' && t.de === 'principale') return 'banque';
     return '';
   }
   function peutConfirmer(u, t) { var c = confirmationPar(t); return !!c && peut(u, c); }
   function transfertPermis(u, de, vers) {
     if (peut(u, 'banque')) return true;
-    var k = de + '>' + vers;
+    if (u.role === 'caissiere') return de === 'caisse_' + u.id && vers === 'principale';
+    var k = (estCaisseIndiv(de) ? 'caisse' : de) + '>' + vers;
     if (peut(u, 'tresorerie') && ['caisse>principale', 'om>principale', 'momo>principale', 'principale>gerante', 'principale>banque'].indexOf(k) !== -1) return true;
     return peut(u, 'verser') && k === 'caisse>principale';
   }
@@ -680,21 +721,23 @@ function creerPharmacie(store, outils) {
       if (!departs[x.compte] || x.date >= departs[x.compte].date) departs[x.compte] = x;
     });
     var s = {};
-    PH_COMPTES.forEach(function (c) { s[c.cle] = departs[c.cle] ? Number(departs[c.cle].montant || 0) : 0; });
+    PH_COMPTES.forEach(function (c) { s[c.cle] = 0; });
+    Object.keys(departs).forEach(function (k) { s[k] = Number(departs[k].montant || 0); });
     function ajouter(cle, d, v) {
-      if (!cle || !(cle in s) || d > jusqua) return;
+      if (!cle || d > jusqua) return;
+      if (!(cle in s)) { if (!estCaisseIndiv(cle)) return; s[cle] = 0; }
       if (departs[cle] && d < departs[cle].date) return;
       s[cle] += v;
     }
     store.lire('Recettes').forEach(function (r) {
-      PH_ENCAISSEMENTS.forEach(function (e) { if (e.compte) ajouter(e.compte, r.date, Number(r[e.cle] || 0)); });
+      PH_ENCAISSEMENTS.forEach(function (e) { if (e.compte) ajouter(resoudre(e.compte, r.saisiParId), r.date, Number(r[e.cle] || 0)); });
     });
     store.lire('Mouvements').forEach(function (m) {
-      ajouter(compteMouvement(m), m.date, (m.sens === 'Entrée' ? 1 : -1) * Number(m.montant || 0));
+      ajouter(resoudre(compteMouvement(m), m.saisiParId), m.date, (m.sens === 'Entrée' ? 1 : -1) * Number(m.montant || 0));
     });
     transfertsValides().forEach(function (t) {
-      ajouter(t.de, t.date, -(Number(t.montant || 0) + Number(t.frais || 0)));
-      ajouter(t.vers, t.date, Number(t.montantRecu === '' ? t.montant : t.montantRecu));
+      ajouter(resoudre(t.de, t.saisiParId), t.date, -(Number(t.montant || 0) + Number(t.frais || 0)));
+      ajouter(resoudre(t.vers, t.saisiParId), t.date, Number(t.montantRecu === '' ? t.montant : t.montantRecu));
     });
     // Corrections de solde (gérante) : l'écart constaté est ajouté au compte.
     store.lire('Soldes').forEach(function (x) {
@@ -707,24 +750,25 @@ function creerPharmacie(store, outils) {
     var u = session(jeton);
     exiger(u, 'verser');
     var aujourdhui = outils.aujourdhui();
-    var vus = role(u).comptesVus;
+    var vus = comptesVus(u);
     var calc = calculerSoldes(aujourdhui);
     var controles = store.lire('Soldes').filter(function (x) { return x.type !== 'Départ'; });
     var tous = store.lire('Transferts');
     var enAttente = tous.filter(function (t) { return t.statut === PH_T.ATTENTE; });
     function concerne(t) {
       if (peut(u, 'banque') || t.saisiParId === u.id) return true;
-      return peut(u, 'tresorerie') && (vus.indexOf(t.de) !== -1 || vus.indexOf(t.vers) !== -1);
+      return peut(u, 'tresorerie') && (vus.indexOf(resoudre(t.de, t.saisiParId)) !== -1 || vus.indexOf(resoudre(t.vers, t.saisiParId)) !== -1);
     }
     return {
       date: aujourdhui,
+      maCaisse: u.role === 'caissiere' ? 'caisse_' + u.id : '',
       comptes: vus.map(function (cle) {
         var dernier = controles.filter(function (x) { return x.compte === cle; }).sort(function (a, b) { return a.saisiLe < b.saisiLe ? 1 : -1; })[0] || null;
         var dep = calc.departs[cle];
         return {
-          cle: cle, nom: nomCompte(cle), solde: calc.soldes[cle], dernierControle: dernier,
+          cle: cle, nom: nomCompte(cle), solde: calc.soldes[cle] || 0, dernierControle: dernier,
           depart: dep ? { date: dep.date, montant: Number(dep.montant || 0) } : null,
-          sortant: enAttente.filter(function (t) { return t.de === cle; }).reduce(function (a, t) { return a + Number(t.montant || 0); }, 0)
+          sortant: enAttente.filter(function (t) { return resoudre(t.de, t.saisiParId) === cle; }).reduce(function (a, t) { return a + Number(t.montant || 0); }, 0)
         };
       }),
       aConfirmer: enAttente.filter(function (t) { return peutConfirmer(u, t); }).map(decorer),
@@ -735,7 +779,7 @@ function creerPharmacie(store, outils) {
           return x;
         }),
       possibles: {
-        versement: transfertPermis(u, 'caisse', 'principale'),
+        versement: u.role === 'caissiere',
         retraitMobile: transfertPermis(u, 'om', 'principale'),
         versementGerante: transfertPermis(u, 'principale', 'gerante'),
         banque: peut(u, 'banque')
@@ -744,7 +788,8 @@ function creerPharmacie(store, outils) {
   };
   function decorer(t) {
     var x = Object.assign({}, t);
-    x.libelle = libelleTransfert(t); x.deNom = nomCompte(t.de); x.versNom = nomCompte(t.vers);
+    x.de = resoudre(t.de, t.saisiParId); x.vers = resoudre(t.vers, t.saisiParId);
+    x.libelle = libelleTransfert(t); x.deNom = nomCompte(x.de); x.versNom = nomCompte(x.vers);
     return x;
   }
 
@@ -756,8 +801,8 @@ function creerPharmacie(store, outils) {
     var d = date(t.date || aujourdhui);
     if (d > aujourdhui) erreur('La date ne peut pas être dans le futur.');
     if (!peut(u, 'banque') && joursEntre(d, aujourdhui) > 2) erreur('Pour une date de plus de 2 jours, demandez à la gérante.');
-    var de = txt(t.de, 20), vers = txt(t.vers, 20);
-    if (!PH_COMPTES.some(function (c) { return c.cle === de; }) || !PH_COMPTES.some(function (c) { return c.cle === vers; }) || de === vers) erreur('Choisissez d\'où part l\'argent et où il arrive.');
+    var de = resoudre(txt(t.de, 40), u.id), vers = resoudre(txt(t.vers, 40), u.id);
+    if (!compteExiste(de) || !compteExiste(vers) || de === vers) erreur('Choisissez d\'où part l\'argent et où il arrive.');
     if (!transfertPermis(u, de, vers)) erreur("Vous n'avez pas le droit de faire ce mouvement.");
     var ligne = { id: id('T'), date: d, de: de, vers: vers, montant: montant(t.montant), frais: montant(t.frais, 'frais'), montantRecu: '', ecart: '',
       reference: txt(t.reference, 80), note: txt(t.note, 300), statut: PH_T.ATTENTE, saisiParId: u.id, saisiPar: u.nom,
@@ -808,7 +853,7 @@ function creerPharmacie(store, outils) {
   api.controlerSolde = function (jeton, cle, reel, note, corriger) {
     var u = session(jeton);
     exiger(u, 'verser');
-    if (role(u).comptesVus.indexOf(cle) === -1) erreur("Vous n'avez pas accès à ce compte.");
+    if (comptesVus(u).indexOf(cle) === -1) erreur("Vous n'avez pas accès à ce compte.");
     if (reel === '' || reel == null) erreur('Saisissez le montant constaté.');
     var correction = !!corriger;
     if (correction && !peut(u, 'banque')) erreur('Seule la gérante peut corriger un solde.');
@@ -825,7 +870,7 @@ function creerPharmacie(store, outils) {
   api.definirSoldeDepart = function (jeton, cle, jour, valeur) {
     var u = session(jeton);
     exiger(u, 'banque');
-    if (!PH_COMPTES.some(function (c) { return c.cle === cle; })) erreur('Compte inconnu.');
+    if (!compteExiste(cle)) erreur('Compte inconnu.');
     var d = date(jour);
     var v = montant(valeur, 'solde de départ');
     var ex = store.lire('Soldes').filter(function (x) { return x.type === 'Départ' && x.compte === cle && x.date === d; })[0];
