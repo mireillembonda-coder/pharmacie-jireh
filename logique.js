@@ -256,7 +256,7 @@ function creerPharmacie(store, outils) {
     return {
       nomPharmacie: parametre('nomPharmacie', 'Pharmacie Jireh'),
       profils: utilisateurs().filter(function (u) { return oui(u.actif) && u.role !== 'admin'; }).map(publicUser),
-      directionChiffres: directions().some(function (u) { return u.pinAChanger === PIN_SIX; }) ? 6 : 4
+      directionChiffres: directions().some(function (u) { return u.pinAChanger === PIN_SIX || u.pinAChanger === 'raz6'; }) ? 6 : 4
     };
   };
 
@@ -1094,7 +1094,18 @@ function creerPharmacie(store, outils) {
     return store.lire('Journal').slice(-300).reverse();
   };
 
-  return { api: api, installer: installer };
+  /** Code Direction oublié : remet le code à 000000 (à lancer depuis l'éditeur Apps Script). */
+  function reinitialiserDirection() {
+    var dirs = directions();
+    dirs.forEach(function (d) {
+      store.maj('Utilisateurs', 'id', d.id, { pinHash: hashPin(d.id, '000000'), pinAChanger: 'raz6', essais: 0, bloqueJusqua: '' });
+      store.lire('Sessions').forEach(function (s) { if (s.userId === d.id) store.suppr('Sessions', 'jeton', s.jeton); });
+    });
+    journaliser(null, 'Code Direction réinitialisé', '');
+    return dirs.length ? 'Code Direction remis à 000000. Connectez-vous et choisissez un nouveau code.' : 'Aucun profil Direction.';
+  }
+
+  return { api: api, installer: installer, reinitialiserDirection: reinitialiserDirection };
 }
 
 // Liste des fonctions que la page a le droit d'appeler
@@ -1104,3 +1115,11 @@ var PH_FONCTIONS = ['profils', 'connexion', 'connexionDirection', 'deconnexion',
   'equipe', 'enregistrerUtilisateur', 'reinitialiserPin', 'renommerPharmacie', 'journal',
   'tresorerie', 'nouveauTransfert', 'confirmerTransfert', 'annulerTransfert', 'controlerSolde', 'definirSoldeDepart',
   'banque', 'pointer', 'enregistrerReleve'];
+
+/* À lancer depuis l'éditeur Apps Script si la gérante a oublié son code :
+   choisir « codeDirectionOublie » en haut, puis Exécuter. */
+function codeDirectionOublie() {
+  var msg = moteur_().reinitialiserDirection();
+  Logger.log(msg);
+  return msg;
+}
