@@ -178,7 +178,8 @@
     if (jeton()) {
       appel('charger', jeton()).then(function (d) {
         S.d = d;
-        if (d.pinAChanger) return ecranNouveauCode(null);
+        if (d.pinAChanger && d.chiffres === 6) { deconnexion(); return; }   // la direction repasse par son code
+        if (d.pinAChanger) return ecranNouveauCode(null, d.chiffres);
         ouvrirApp();
       }, function (e) {
         if (!S.session) return; // déjà renvoyé vers les profils
@@ -196,17 +197,31 @@
       p.profils.map(function (u) {
         return '<button class="profil" data-id="' + esc(u.id) + '">' + avatar(u) + '<span><span class="nom">' + esc(u.nom) +
           '</span>' + (u.roleNom !== u.nom ? '<br><span class="role">' + esc(u.roleNom) + '</span>' : '') + '</span></button>';
-      }).join('') + '</div></div>';
+      }).join('') + '</div><button class="lien doux" id="accesDirection" style="margin-top:22px;font-size:13px">Direction</button></div>';
     racine.querySelectorAll('.profil').forEach(function (b) {
       b.onclick = function () { ecranCode(p.profils.filter(function (u) { return u.id === b.dataset.id; })[0], p); };
     });
+    el('accesDirection').onclick = function () { ecranDirection(p); };
   }
 
-  /** Clavier à 4 chiffres réutilisable. */
-  function clavier(conteneur, titre, sousTitre, surCode, retour) {
-    var code = '';
+  /** Accès de la gérante : aucun nom affiché, code à 6 chiffres. */
+  function ecranDirection(p) {
+    var n = p.directionChiffres || 6;
+    clavier(racine, '<div class="logo">' + LOGO + '</div><h1 class="titre-app">Direction</h1>', 'Entrez votre code à ' + n + ' chiffres', function (code) {
+      return appel('connexionDirection', code).then(function (r) {
+        garderSession({ jeton: r.jeton, user: r.user });
+        if (r.pinAChanger) { ecranNouveauCode(code, 6); return true; }
+        demarrer();
+        return true;
+      });
+    }, function () { ecranProfils(p); }, n);
+  }
+
+  /** Clavier à 4 (ou 6) chiffres réutilisable. */
+  function clavier(conteneur, titre, sousTitre, surCode, retour, longueur) {
+    var code = '', L = longueur || 4;
     conteneur.innerHTML = '<div class="ecran-centre">' + titre + '<p class="sous-titre">' + esc(sousTitre) + '</p>' +
-      '<div class="pin-points">' + '<span></span>'.repeat(4) + '</div><div class="pin-erreur" id="pinErr"></div>' +
+      '<div class="pin-points">' + '<span></span>'.repeat(L) + '</div><div class="pin-erreur" id="pinErr"></div>' +
       '<div class="clavier">' + [1, 2, 3, 4, 5, 6, 7, 8, 9].map(function (n) { return '<button data-n="' + n + '">' + n + '</button>'; }).join('') +
       '<button class="vide" tabindex="-1"></button><button data-n="0">0</button><button class="effacer" data-n="x" aria-label="Effacer">⌫</button></div>' +
       (retour ? '<button class="lien" id="pinRetour" style="margin-top:14px">← Changer de profil</button>' : '') + '</div>';
@@ -216,9 +231,9 @@
     function touche(n) {
       if (bloque) return;
       if (n === 'x') code = code.slice(0, -1);
-      else if (code.length < 4) code += n;
+      else if (code.length < L) code += n;
       maj();
-      if (code.length === 4) {
+      if (code.length === L) {
         bloque = true;
         var c = code;
         Promise.resolve(surCode(c)).then(function (garder) {
@@ -249,20 +264,20 @@
     }, function () { ecranProfils(p); });
   }
 
-  function ecranNouveauCode(ancien) {
-    var premier = null;
+  function ecranNouveauCode(ancien, longueur) {
+    var premier = null, L = longueur || 4;
     function etape1() {
       clavier(racine, '<div class="logo">' + LOGO + '</div><h1 class="titre-app">Votre code personnel</h1>',
-        'Choisissez un code secret à 4 chiffres. Ne le donnez à personne.', function (c) {
-          if (c === '0000' || /^(\d)\1+$/.test(c) || '0123456789'.indexOf(c) !== -1) throw new Error('Code trop facile. Choisissez-en un autre.');
+        'Choisissez un code secret à ' + L + ' chiffres. Ne le donnez à personne.', function (c) {
+          if (c === '0000' || /^(\d)\1+$/.test(c) || '0123456789'.indexOf(c) !== -1 || '9876543210'.indexOf(c) !== -1) throw new Error('Code trop facile. Choisissez-en un autre.');
           premier = c; etape2(); return true;
-        }, ancien == null ? null : null);
+        }, null, L);
     }
     function etape2() {
       clavier(racine, '<div class="logo">' + LOGO + '</div><h1 class="titre-app">Confirmez le code</h1>', 'Tapez le même code une deuxième fois.', function (c) {
         if (c !== premier) { setTimeout(etape1, 900); throw new Error('Les deux codes sont différents. On recommence.'); }
         return appel('changerPin', jeton(), ancien == null ? '0000' : ancien, c).then(function () { toast('Code enregistré ✓'); demarrer(); return true; });
-      });
+      }, null, L);
     }
     etape1();
   }
@@ -1146,9 +1161,9 @@
   }
 
   function formMonCode() {
-    var html = '<form id="fP" autocomplete="off"><div class="champ"><label for="pA">Code actuel</label><input id="pA" type="password" inputmode="numeric" maxlength="4" required></div>' +
-      '<div class="champ"><label for="pN">Nouveau code (4 chiffres)</label><input id="pN" type="password" inputmode="numeric" maxlength="4" required></div>' +
-      '<div class="champ"><label for="pC">Confirmer le nouveau code</label><input id="pC" type="password" inputmode="numeric" maxlength="4" required></div>' +
+    var html = '<form id="fP" autocomplete="off"><div class="champ"><label for="pA">Code actuel</label><input id="pA" type="password" inputmode="numeric" maxlength="6" required></div>' +
+      '<div class="champ"><label for="pN">Nouveau code (' + (S.d.chiffres || 4) + ' chiffres)</label><input id="pN" type="password" inputmode="numeric" maxlength="' + (S.d.chiffres || 4) + '" required></div>' +
+      '<div class="champ"><label for="pC">Confirmer le nouveau code</label><input id="pC" type="password" inputmode="numeric" maxlength="' + (S.d.chiffres || 4) + '" required></div>' +
       '<button class="btn bloc" type="submit">Changer mon code</button></form>';
     ouvrirFeuille('Changer mon code', html, function (v) {
       v.querySelector('#fP').onsubmit = function (ev) {

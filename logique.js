@@ -224,6 +224,7 @@ function creerPharmacie(store, outils) {
   function publicUser(u) {
     return { id: u.id, nom: u.nom, role: u.role, roleNom: (PH_ROLES[u.role] || {}).nom || u.role, actif: oui(u.actif) };
   }
+  function doitChangerPin(u) { return u.role === 'admin' ? u.pinAChanger !== PIN_SIX : oui(u.pinAChanger); }
   function session(jeton) {
     var j = txt(jeton, 100);
     if (!j) erreur('Session expirée. Reconnectez-vous.');
@@ -254,8 +255,56 @@ function creerPharmacie(store, outils) {
   api.profils = function () {
     return {
       nomPharmacie: parametre('nomPharmacie', 'Pharmacie Jireh'),
-      profils: utilisateurs().filter(function (u) { return oui(u.actif); }).map(publicUser)
+      profils: utilisateurs().filter(function (u) { return oui(u.actif) && u.role !== 'admin'; }).map(publicUser),
+      directionChiffres: directions().some(function (u) { return u.pinAChanger === PIN_SIX; }) ? 6 : 4
     };
+  };
+
+  /* ---------- Accès Direction : caché, sans nom, code à 6 chiffres ---------- */
+  var NOM_DIRECTION = 'Direction';
+  var PIN_SIX = 'six';   // valeur de « pinAChanger » : la gérante a son code à 6 chiffres
+  function directions() { return utilisateurs().filter(function (u) { return oui(u.actif) && u.role === 'admin'; }); }
+  function nomDirectionLibre(uid) {
+    var pris = utilisateurs().filter(function (y) { return y.id !== uid; }).map(function (y) { return y.nom; });
+    var n = NOM_DIRECTION, i = 2;
+    while (pris.indexOf(n) !== -1) n = NOM_DIRECTION + ' ' + i++;
+    return n;
+  }
+  /** Remplace le vrai nom de la gérante par « Direction », partout où il a été écrit. */
+  function anonymiser(u) {
+    if (u.nom.indexOf(NOM_DIRECTION) === 0) return u;
+    var ancien = u.nom, nouveau = nomDirectionLibre(u.id);
+    var champs = { Recettes: ['saisiPar', 'modifiePar'], Mouvements: ['saisiPar', 'modifiePar'], Transferts: ['saisiPar', 'confirmePar'],
+      Soldes: ['saisiPar'], Demandes: ['demandeur', 'valideur', 'remplacant'] };
+    Object.keys(champs).forEach(function (table) {
+      store.lire(table).forEach(function (ligne) {
+        var ch = {}, n = 0;
+        champs[table].forEach(function (c) { if (ligne[c] === ancien) { ch[c] = nouveau; n++; } });
+        if (n) store.maj(table, 'id', ligne.id, ch);
+      });
+    });
+    store.maj('Utilisateurs', 'id', u.id, { nom: nouveau });
+    u.nom = nouveau;
+    return u;
+  }
+  api.connexionDirection = function (pin) {
+    var dirs = directions();
+    if (!dirs.length) erreur('Accès introuvable.');
+    var now = outils.maintenant();
+    if (dirs.some(function (d) { return d.bloqueJusqua && d.bloqueJusqua > now; })) erreur('Trop d\'essais. Réessayez dans quelques minutes.');
+    var p = txt(pin, 12);
+    var u = dirs.filter(function (d) { return hashPin(d.id, p) === d.pinHash; })[0];
+    if (!u) {
+      var essais = Number(dirs[0].essais || 0) + 1;
+      if (essais >= 5) {
+        var bloque = outils.maintenant(new Date(Date.now() + 15 * 60000));
+        dirs.forEach(function (d) { store.maj('Utilisateurs', 'id', d.id, { essais: 0, bloqueJusqua: bloque }); });
+        erreur('Code incorrect 5 fois. Accès bloqué 15 minutes.');
+      }
+      store.maj('Utilisateurs', 'id', dirs[0].id, { essais: essais });
+      erreur('Code incorrect (' + essais + '/5).');
+    }
+    return api.connexion(u.id, p);
   };
 
   api.connexion = function (userId, pin) {
@@ -281,8 +330,9 @@ function creerPharmacie(store, outils) {
     // ménage des sessions expirées
     store.lire('Sessions').forEach(function (s) { if (s.expire < aujourdhui) store.suppr('Sessions', 'jeton', s.jeton); });
     store.ajouter('Sessions', { jeton: jeton, userId: u.id, expire: ajouterJours(aujourdhui, DUREE_SESSION_JOURS) });
+    if (u.role === 'admin') anonymiser(u);
     journaliser(u, 'Connexion', '');
-    return { jeton: jeton, user: publicUser(u), pinAChanger: oui(u.pinAChanger) };
+    return { jeton: jeton, user: publicUser(u), pinAChanger: doitChangerPin(u), chiffres: u.role === 'admin' ? 6 : 4 };
   };
 
   api.deconnexion = function (jeton) {
@@ -293,10 +343,11 @@ function creerPharmacie(store, outils) {
   api.changerPin = function (jeton, ancien, nouveau) {
     var u = session(jeton);
     if (hashPin(u.id, txt(ancien, 12)) !== u.pinHash) erreur('Ancien code incorrect.');
-    var n = txt(nouveau, 12);
-    if (!/^\d{4}$/.test(n)) erreur('Le nouveau code doit faire 4 chiffres.');
-    if (n === PH_PIN_DEPART || /^(\d)\1+$/.test(n) || '0123456789'.indexOf(n) !== -1) erreur('Code trop facile. Choisissez-en un autre.');
-    store.maj('Utilisateurs', 'id', u.id, { pinHash: hashPin(u.id, n), pinAChanger: 'non' });
+    var n = txt(nouveau, 12), six = u.role === 'admin';
+    if (six ? !/^\d{6}$/.test(n) : !/^\d{4}$/.test(n)) erreur('Le nouveau code doit faire ' + (six ? 6 : 4) + ' chiffres.');
+    if (n === PH_PIN_DEPART || /^(\d)\1+$/.test(n) || '0123456789'.indexOf(n) !== -1 || '9876543210'.indexOf(n) !== -1) erreur('Code trop facile. Choisissez-en un autre.');
+    if (six && directions().some(function (d) { return d.id !== u.id && hashPin(d.id, n) === d.pinHash; })) erreur('Code déjà utilisé. Choisissez-en un autre.');
+    store.maj('Utilisateurs', 'id', u.id, { pinHash: hashPin(u.id, n), pinAChanger: six ? PIN_SIX : 'non' });
     journaliser(u, 'Changement de code', '');
     return true;
   };
@@ -305,14 +356,14 @@ function creerPharmacie(store, outils) {
   api.charger = function (jeton) {
     var u = session(jeton);
     var aujourdhui = outils.aujourdhui();
-    var equipe = utilisateurs().filter(function (x) { return oui(x.actif); }).map(publicUser);
+    var equipe = utilisateurs().filter(function (x) { return oui(x.actif) && (x.role !== 'admin' || u.role === 'admin'); }).map(publicUser);
     var demandes = store.lire('Demandes');
     var res = {
       version: PH_VERSION,
       aujourdhui: aujourdhui,
       nomPharmacie: parametre('nomPharmacie', 'Pharmacie Jireh'),
       user: publicUser(u),
-      pinAChanger: oui(u.pinAChanger),
+      pinAChanger: doitChangerPin(u), chiffres: u.role === 'admin' ? 6 : 4,
       droits: droits(u),
       listes: {
         sessions: PH_SESSIONS_CAISSE, encaissements: PH_ENCAISSEMENTS, sorties: PH_CATEGORIES_SORTIE,
@@ -996,8 +1047,9 @@ function creerPharmacie(store, outils) {
     exiger(u, 'equipe');
     x = x || {};
     var nom = txt(x.nom, 60);
-    if (!nom) erreur('Le nom est obligatoire.');
     if (!PH_ROLES[x.role]) erreur('Choisissez un rôle.');
+    if (x.role === 'admin') nom = nomDirectionLibre(x.id);   // la direction n'affiche jamais de nom
+    if (!nom) erreur('Le nom est obligatoire.');
     var tous = utilisateurs();
     if (tous.some(function (y) { return y.nom.toLowerCase() === nom.toLowerCase() && y.id !== x.id; })) erreur('Ce nom est déjà utilisé.');
     if (x.id) {
@@ -1046,7 +1098,7 @@ function creerPharmacie(store, outils) {
 }
 
 // Liste des fonctions que la page a le droit d'appeler
-var PH_FONCTIONS = ['profils', 'connexion', 'deconnexion', 'changerPin', 'charger', 'journee', 'enregistrerRecette',
+var PH_FONCTIONS = ['profils', 'connexion', 'connexionDirection', 'deconnexion', 'changerPin', 'charger', 'journee', 'enregistrerRecette',
   'supprimerRecette', 'enregistrerMouvement', 'supprimerMouvement', 'enregistrerFournisseur', 'importerFournisseurs',
   'nouvelleDemande', 'repondreRemplacement', 'traiterDemande', 'annulerDemande', 'historiqueDemandes', 'bilan',
   'equipe', 'enregistrerUtilisateur', 'reinitialiserPin', 'renommerPharmacie', 'journal',
